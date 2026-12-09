@@ -21,4 +21,12 @@ public sealed class Database
         await setPath.ExecuteNonQueryAsync(ct);
         return conn;
     }
+
+    /// <summary>Asks the database a tiny question. Throws if it does not answer before the token is cancelled.</summary>
+    public async Task PingAsync(CancellationToken ct)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("SELECT 1", conn);
+        await cmd.ExecuteScalarAsync(ct);
+    }
 }

@@ -142,6 +142,23 @@ app.MapGet("/", () => new {
     googleApi = "/api/google/status"
 });
 
+// Health: the app is running. Ready: the app can reach the database (a tiny query must answer within 2 seconds)
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/ready", async (Backend.Services.Database database) =>
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    try
+    {
+        await database.PingAsync(timeout.Token);
+        return Results.Ok(new { status = "ready" });
+    }
+    catch (Exception ex) when (!Backend.Middleware.DatabaseRestingMiddleware.IsOverLimit(ex))
+    {
+        app.Logger.LogWarning(ex, "Readiness check failed");
+        return Results.Json(new { status = "not_ready" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
 // Create the clinic tables and the sample clinic (skipped when they already exist)
 try
 {

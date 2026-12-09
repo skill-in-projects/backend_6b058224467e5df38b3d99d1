@@ -25,7 +25,7 @@ public class DatabaseRestingMiddleware
         }
     }
 
-    private static bool IsOverLimit(Exception? ex)
+    public static bool IsOverLimit(Exception? ex)
     {
         for (; ex is not null; ex = ex.InnerException)
         {
