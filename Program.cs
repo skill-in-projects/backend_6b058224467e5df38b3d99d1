@@ -16,6 +16,7 @@ builder.Services.AddSingleton<Backend.Services.ScheduleStore>();
 builder.Services.AddSingleton<Backend.Services.AppointmentStore>();
 builder.Services.AddSingleton<Backend.Services.AvailabilityService>();
 builder.Services.AddSingleton<Backend.Services.AppointmentView>();
+builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 
 // CORS configuration - Allow GitHub Pages and all origins
 builder.Services.AddCors(options =>
@@ -167,6 +168,16 @@ try
 catch (Exception schemaEx)
 {
     app.Logger.LogError(schemaEx, "Could not set up the clinic tables: {Message}", schemaEx.Message);
+}
+
+// The treatment search table, after the clinic tables it refers to (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.TreatmentSearch>().EnsureSchemaAsync();
+}
+catch (Exception searchEx)
+{
+    app.Logger.LogError(searchEx, "Could not set up the treatment search: {Message}", searchEx.Message);
 }
 
 try
