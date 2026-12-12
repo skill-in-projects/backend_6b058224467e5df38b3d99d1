@@ -26,7 +26,7 @@ public class StatsController : ControllerBase
     }
 
     /// <summary>GET api/stats/minutes?from=2026-11-22&amp;days=7: booked minutes per clinic-local day, practitioner and
-    /// service. Cancelled visits are counted apart and add no minutes.</summary>
+    /// service, plus each service's own days. Cancelled visits are counted apart and add no minutes.</summary>
     [HttpGet("minutes")]
     public async Task<IActionResult> Minutes([FromQuery] DateOnly? from, [FromQuery] int days = 7, CancellationToken ct = default)
     {
@@ -48,10 +48,18 @@ public class StatsController : ControllerBase
         var practitioners = (await _catalog.PractitionersAsync(null, ct))
             .Select(p => new NamedMinutesDto(p.Name, live.Where(a => a.PractitionerId == p.Id).Sum(a => a.Minutes), live.Count(a => a.PractitionerId == p.Id)))
             .ToList();
-        var services = (await _catalog.ServicesAsync(ct))
+        var catalogServices = await _catalog.ServicesAsync(ct);
+        var services = catalogServices
             .Select(s => new NamedMinutesDto(s.Name, live.Where(a => a.ServiceId == s.Id).Sum(a => a.Minutes), live.Count(a => a.ServiceId == s.Id)))
             .ToList();
+        // The same days again, split by service, for the per-service line graph.
+        var serviceDays = catalogServices
+            .Select(s => new ServiceDaysDto(s.Name, perDay
+                .Select(d => new DayMinutesDto(d.Date, live.Where(a => a.ServiceId == s.Id && a.Day == d.Date).Sum(a => a.Minutes),
+                    live.Count(a => a.ServiceId == s.Id && a.Day == d.Date)))
+                .ToList()))
+            .ToList();
 
-        return Ok(new MinutesDashboardDto(first, last, live.Sum(a => a.Minutes), live.Count, all.Count - live.Count, perDay, practitioners, services));
+        return Ok(new MinutesDashboardDto(first, last, live.Sum(a => a.Minutes), live.Count, all.Count - live.Count, perDay, practitioners, services, serviceDays));
     }
 }

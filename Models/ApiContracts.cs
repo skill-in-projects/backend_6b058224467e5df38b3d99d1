@@ -54,6 +54,9 @@ public sealed record DayMinutesDto(DateOnly Date, int Minutes, int Visits);
 
 public sealed record NamedMinutesDto(string Name, int Minutes, int Visits);
 
+public sealed record ServiceDaysDto(string Name, IReadOnlyList<DayMinutesDto> Days);
+
 public sealed record MinutesDashboardDto(
     DateOnly From, DateOnly To, int TotalMinutes, int Visits, int CancelledVisits,
-    IReadOnlyList<DayMinutesDto> Days, IReadOnlyList<NamedMinutesDto> Practitioners, IReadOnlyList<NamedMinutesDto> Services);
+    IReadOnlyList<DayMinutesDto> Days, IReadOnlyList<NamedMinutesDto> Practitioners, IReadOnlyList<NamedMinutesDto> Services,
+    IReadOnlyList<ServiceDaysDto> ServiceDays);
