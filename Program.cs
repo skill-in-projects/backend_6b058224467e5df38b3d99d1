@@ -17,6 +17,7 @@ builder.Services.AddSingleton<Backend.Services.AppointmentStore>();
 builder.Services.AddSingleton<Backend.Services.AvailabilityService>();
 builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
+builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 
 // CORS configuration - Allow GitHub Pages and all origins
 builder.Services.AddCors(options =>

@@ -1,0 +1,122 @@
+using Npgsql;
+
+namespace Backend.Services;
+
+/// <summary>
+/// Runs the job queue in the background. Each booking writes one job (AppointmentStore.BookAsync). This worker claims one
+/// ready job at a time with FOR UPDATE SKIP LOCKED, so two workers never take the same job, and saves its confirmation
+/// with the job id as the key, so a job that runs again saves nothing new. A failed job waits and tries again; after
+/// three attempts it is marked failed and keeps its error.
+/// </summary>
+public sealed class ConfirmationWorker : BackgroundService
+{
+    private const int MaxAttempts = 3;
+    private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2); // a claimed job is hidden this long, so a crashed worker's job runs again
+    private static readonly TimeSpan IdleWait = TimeSpan.FromSeconds(2);
+
+    private readonly Database _db;
+    private readonly ILogger<ConfirmationWorker> _logger;
+
+    public ConfirmationWorker(Database db, ILogger<ConfirmationWorker> logger)
+    {
+        _db = db;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var didWork = false;
+            try
+            {
+                didWork = await RunOnceAsync(stoppingToken);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Job worker could not reach the database; trying again");
+            }
+            if (!didWork) await Task.Delay(IdleWait, stoppingToken);
+        }
+    }
+
+    /// <summary>Takes one ready job and runs it. Returns false when nothing was ready.</summary>
+    public async Task<bool> RunOnceAsync(CancellationToken ct)
+    {
+        var job = await ClaimAsync(ct);
+        if (job is null) return false;
+
+        try
+        {
+            await using var conn = await _db.OpenAsync(ct);
+            await using (var save = new NpgsqlCommand("""
+                INSERT INTO booking_confirmations (job_id, appointment_id, patient_email, message)
+                SELECT j.id, a.id, a.patient_email, 'Your ' || s.name || ' visit is confirmed.'
+                FROM jobs j
+                JOIN appointments a ON a.id = j.appointment_id
+                JOIN services s ON s.id = a.service_id
+                WHERE j.id = @job
+                ON CONFLICT (job_id) DO NOTHING
+                """, conn))
+            {
+                save.Parameters.AddWithValue("job", job.Id);
+                await save.ExecuteNonQueryAsync(ct);
+            }
+            await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), last_error = NULL WHERE id = @id", conn))
+            {
+                done.Parameters.AddWithValue("id", job.Id);
+                await done.ExecuteNonQueryAsync(ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Job {JobId} failed on attempt {Attempt}", job.Id, job.Attempts);
+            await RecordFailureAsync(job, ex, ct);
+        }
+        return true;
+    }
+
+    private sealed record ClaimedJob(long Id, int Attempts);
+
+    /// <summary>
+    /// Claims the oldest ready job. The inner SELECT locks one row; SKIP LOCKED makes other workers pass over it instead
+    /// of waiting. The update also moves run_after forward (the lease), so the job is hidden from everyone else.
+    /// </summary>
+    private async Task<ClaimedJob?> ClaimAsync(CancellationToken ct)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            UPDATE jobs SET attempts = attempts + 1, run_after = now() + @lease
+            WHERE id = (
+                SELECT id FROM jobs
+                WHERE status = 'queued' AND run_after <= now()
+                ORDER BY run_after, id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED)
+            RETURNING id, attempts
+            """, conn);
+        cmd.Parameters.AddWithValue("lease", Lease);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        return new ClaimedJob(reader.GetInt64(0), reader.GetInt32(1));
+    }
+
+    /// <summary>Waits longer after each failure (30 s, then 60 s). After the last attempt the job is marked failed.</summary>
+    private async Task RecordFailureAsync(ClaimedJob job, Exception ex, CancellationToken ct)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            UPDATE jobs
+            SET status = CASE WHEN @attempts >= @max THEN 'failed' ELSE 'queued' END,
+                run_after = now() + @wait,
+                last_error = @error
+            WHERE id = @id
+            """, conn);
+        cmd.Parameters.AddWithValue("id", job.Id);
+        cmd.Parameters.AddWithValue("attempts", job.Attempts);
+        cmd.Parameters.AddWithValue("max", MaxAttempts);
+        cmd.Parameters.AddWithValue("wait", TimeSpan.FromSeconds(30 * job.Attempts));
+        cmd.Parameters.AddWithValue("error", ex.Message);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}

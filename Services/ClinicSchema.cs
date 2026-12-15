@@ -77,6 +77,29 @@ public static class ClinicSchema
             ON appointments (practitioner_id, starts_at) WHERE status = 'booked';
         CREATE INDEX IF NOT EXISTS appointments_by_practitioner_time ON appointments (practitioner_id, starts_at);
         CREATE INDEX IF NOT EXISTS time_off_by_practitioner_time ON time_off (practitioner_id, starts_at);
+
+        -- The job queue. A booking writes its job in the same transaction (AppointmentStore.BookAsync), and the
+        -- ConfirmationWorker takes queued jobs one at a time. run_after is also the lease: a claimed job is hidden until it.
+        CREATE TABLE IF NOT EXISTS jobs (
+            id             bigserial PRIMARY KEY,
+            appointment_id integer NOT NULL REFERENCES appointments(id),
+            status         text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'done', 'failed')),
+            attempts       integer NOT NULL DEFAULT 0,
+            run_after      timestamptz NOT NULL DEFAULT now(),
+            last_error     text,
+            created_at     timestamptz NOT NULL DEFAULT now(),
+            finished_at    timestamptz
+        );
+        CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (run_after) WHERE status = 'queued';
+
+        -- One confirmation per job: the job id is the primary key, so a job that runs twice saves only one.
+        CREATE TABLE IF NOT EXISTS booking_confirmations (
+            job_id         bigint PRIMARY KEY REFERENCES jobs(id),
+            appointment_id integer NOT NULL REFERENCES appointments(id),
+            patient_email  text NOT NULL,
+            message        text NOT NULL,
+            created_at     timestamptz NOT NULL DEFAULT now()
+        );
         """;
 
     public static async Task EnsureAsync(Database db, CancellationToken ct = default)

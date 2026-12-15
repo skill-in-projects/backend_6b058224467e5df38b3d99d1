@@ -68,6 +68,10 @@ public sealed class AppointmentStore
         try
         {
             var appointment = await ReadOneAsync(cmd, ct);
+            // Same transaction as the booking: a visit cannot be saved without its confirmation job
+            await using var job = new NpgsqlCommand("INSERT INTO jobs (appointment_id) VALUES (@id)", conn, tx);
+            job.Parameters.AddWithValue("id", appointment!.Id);
+            await job.ExecuteNonQueryAsync(ct);
             await tx.CommitAsync(ct);
             return new BookingOutcome(appointment, token, null);
         }
