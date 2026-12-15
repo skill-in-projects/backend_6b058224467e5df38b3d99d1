@@ -8,9 +8,9 @@ namespace Backend.Services;
 /// with the job id as the key, so a job that runs again saves nothing new. A failed job waits and tries again; after
 /// five attempts it is marked failed and keeps its error.
 /// </summary>
-public sealed class ConfirmationWorker : BackgroundService
+public class ConfirmationWorker : BackgroundService
 {
-    private const int MaxAttempts = 5;
+    public const int MaxAttempts = 5;
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2); // a claimed job is hidden this long, so a crashed worker's job runs again
     private static readonly TimeSpan IdleWait = TimeSpan.FromSeconds(2);
 
@@ -49,19 +49,7 @@ public sealed class ConfirmationWorker : BackgroundService
         try
         {
             await using var conn = await _db.OpenAsync(ct);
-            await using (var save = new NpgsqlCommand("""
-                INSERT INTO booking_confirmations (job_id, appointment_id, patient_email, message)
-                SELECT j.id, a.id, a.patient_email, 'Your ' || s.name || ' visit is confirmed.'
-                FROM jobs j
-                JOIN appointments a ON a.id = j.appointment_id
-                JOIN services s ON s.id = a.service_id
-                WHERE j.id = @job
-                ON CONFLICT (job_id) DO NOTHING
-                """, conn))
-            {
-                save.Parameters.AddWithValue("job", job.Id);
-                await save.ExecuteNonQueryAsync(ct);
-            }
+            await SaveConfirmationAsync(job.Id, conn, ct);
             await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), last_error = NULL WHERE id = @id", conn))
             {
                 done.Parameters.AddWithValue("id", job.Id);
@@ -76,7 +64,26 @@ public sealed class ConfirmationWorker : BackgroundService
         return true;
     }
 
-    private sealed record ClaimedJob(long Id, int Attempts);
+    /// <summary>The "send". Today it saves the confirmation row; the job id is the key, so a second save does nothing.</summary>
+    protected virtual async Task SaveConfirmationAsync(long jobId, NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var save = new NpgsqlCommand("""
+            INSERT INTO booking_confirmations (job_id, appointment_id, patient_email, message)
+            SELECT j.id, a.id, a.patient_email, 'Your ' || s.name || ' visit is confirmed.'
+            FROM jobs j
+            JOIN appointments a ON a.id = j.appointment_id
+            JOIN services s ON s.id = a.service_id
+            WHERE j.id = @job
+            ON CONFLICT (job_id) DO NOTHING
+            """, conn);
+        save.Parameters.AddWithValue("job", jobId);
+        await save.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>How long a job waits after a failure: 30 s, then 1 min, 2 min, 4 min.</summary>
+    public static TimeSpan RetryDelay(int attempts) => TimeSpan.FromSeconds(30 * Math.Pow(2, attempts - 1));
+
+    internal sealed record ClaimedJob(long Id, int Attempts);
 
     /// <summary>
     /// Claims the oldest ready job. The inner SELECT locks one row; SKIP LOCKED makes other workers pass over it instead
@@ -118,7 +125,7 @@ public sealed class ConfirmationWorker : BackgroundService
         cmd.Parameters.AddWithValue("id", job.Id);
         cmd.Parameters.AddWithValue("attempts", job.Attempts);
         cmd.Parameters.AddWithValue("max", MaxAttempts);
-        cmd.Parameters.AddWithValue("wait", TimeSpan.FromSeconds(30 * Math.Pow(2, job.Attempts - 1)));
+        cmd.Parameters.AddWithValue("wait", RetryDelay(job.Attempts));
         cmd.Parameters.AddWithValue("error", ex.Message);
         await cmd.ExecuteNonQueryAsync(ct);
     }
