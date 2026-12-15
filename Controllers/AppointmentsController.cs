@@ -2,6 +2,7 @@ using Backend.Domain;
 using Backend.Models;
 using Backend.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Backend.Controllers;
 
@@ -31,6 +32,7 @@ public class AppointmentsController : ControllerBase
     }
 
     [HttpPost]
+    [EnableRateLimiting("booking")]
     public async Task<IActionResult> Book([FromBody] BookingRequest request, CancellationToken ct)
     {
         var patient = PatientDetails.Normalize(request.Name, request.Email, request.Phone, request.Notes);

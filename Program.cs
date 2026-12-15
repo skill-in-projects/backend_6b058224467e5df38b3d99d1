@@ -1,3 +1,7 @@
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container
@@ -34,6 +38,28 @@ builder.Services.AddCors(options =>
         .AllowAnyMethod()
         .AllowAnyHeader();
     });
+});
+
+// Rate limit on booking: 5 requests per visitor per 10 minutes. The visitor's address comes from the forwarded header the
+// platform adds (see UseForwardedHeaders below), not from the platform's own server address.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+    options.ForwardLimit = 1; // only the last address the platform added, which a visitor cannot fake
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("booking", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+    options.OnRejected = async (context, token) =>
+    {
+        await context.HttpContext.Response.WriteAsJsonAsync(new Backend.Models.ApiError("too_many_requests",
+            "You have tried to book several times in a few minutes. Please wait 10 minutes and try again."), token);
+    };
 });
 
 // Database connection string from Railway environment variable
@@ -115,7 +141,9 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // CORS must be early in the pipeline, before Authorization
+app.UseForwardedHeaders();
 app.UseCors("OwnAppOnly");
+app.UseRateLimiter();
 app.UseMiddleware<Backend.Middleware.DatabaseRestingMiddleware>();
 
 app.UseAuthorization();
