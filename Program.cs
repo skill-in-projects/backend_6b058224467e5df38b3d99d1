@@ -19,34 +19,20 @@ builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 
-// CORS configuration - Allow GitHub Pages and all origins
+// CORS: browsers may call the API only from the app's own pages: the local dev server and the platform's app addresses.
+// Any other website is refused by the browser.
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowAll", policy =>
+    options.AddPolicy("OwnAppOnly", policy =>
     {
-        // Allow any origin including GitHub Pages (*.github.io), localhost, and Railway domains
-        // Using SetIsOriginAllowed to explicitly allow GitHub Pages and other common origins
         policy.SetIsOriginAllowed(origin =>
         {
-            // Allow all origins (GitHub Pages, localhost, Railway, etc.)
-            // This is more flexible than AllowAnyOrigin() and allows for future credential support if needed
-            if (string.IsNullOrEmpty(origin)) return false;
-            
-            var uri = new Uri(origin);
-            // Allow GitHub Pages (*.github.io)
-            if (uri.Host.EndsWith(".github.io", StringComparison.OrdinalIgnoreCase))
-                return true;
-            // Allow localhost (development)
-            if (uri.Host == "localhost" || uri.Host == "127.0.0.1")
-                return true;
-            // Allow Railway domains
-            if (uri.Host.EndsWith(".railway.app", StringComparison.OrdinalIgnoreCase))
-                return true;
-            // Allow all other origins for maximum flexibility
-            return true;
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+            return uri.Host is "localhost" or "127.0.0.1"
+                || uri.Host.EndsWith(".railway.app", StringComparison.OrdinalIgnoreCase);
         })
-              .AllowAnyMethod()
-              .AllowAnyHeader();
+        .AllowAnyMethod()
+        .AllowAnyHeader();
     });
 });
 
@@ -129,7 +115,7 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // CORS must be early in the pipeline, before Authorization
-app.UseCors("AllowAll");
+app.UseCors("OwnAppOnly");
 app.UseMiddleware<Backend.Middleware.DatabaseRestingMiddleware>();
 
 app.UseAuthorization();
