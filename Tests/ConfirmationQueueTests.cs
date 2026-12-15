@@ -38,16 +38,19 @@ public class ConfirmationQueueTests
     {
         if (await OpenTestDatabaseAsync() is not { } db) return;
         await ParkOtherJobsAsync(db);
-        var jobIds = await QueueBookingsAsync(db, 20);
+        // Many jobs and four workers that start together, so a race for the same job is likely. Without the lock, two
+        // workers can read the same ready job and both take it: that shows as a job claimed twice (attempts = 2) and
+        // more runs than jobs.
+        const int jobCount = 50;
+        var jobIds = await QueueBookingsAsync(db, jobCount);
 
-        var first = new ConfirmationWorker(db, NullLogger<ConfirmationWorker>.Instance);
-        var second = new ConfirmationWorker(db, NullLogger<ConfirmationWorker>.Instance);
-        var processed = await Task.WhenAll(RunUntilIdleAsync(first), RunUntilIdleAsync(second));
+        var workers = Enumerable.Range(0, 4).Select(_ => new ConfirmationWorker(db, NullLogger<ConfirmationWorker>.Instance));
+        var processed = await Task.WhenAll(workers.Select(RunUntilIdleAsync));
 
-        Assert.Equal(20, processed.Sum());
+        Assert.Equal(jobCount, processed.Sum());
         // attempts = 1 means each job was claimed once: nothing was handed to a second worker
-        Assert.Equal(20, await ScalarAsync<long>(db, "SELECT count(*) FROM jobs WHERE id = ANY(@ids) AND status = 'done' AND attempts = 1", ("ids", jobIds)));
-        Assert.Equal(20, await ScalarAsync<long>(db, "SELECT count(*) FROM booking_confirmations WHERE job_id = ANY(@ids)", ("ids", jobIds)));
+        Assert.Equal(jobCount, await ScalarAsync<long>(db, "SELECT count(*) FROM jobs WHERE id = ANY(@ids) AND status = 'done' AND attempts = 1", ("ids", jobIds)));
+        Assert.Equal(jobCount, await ScalarAsync<long>(db, "SELECT count(*) FROM booking_confirmations WHERE job_id = ANY(@ids)", ("ids", jobIds)));
     }
 
     [Fact]
