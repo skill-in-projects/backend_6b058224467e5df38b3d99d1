@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
+using System.Diagnostics;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -166,17 +167,20 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/ready", async (Backend.Services.Database database) =>
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    var started = Stopwatch.GetTimestamp();
     try
     {
         await database.PingAsync(timeout.Token);
-        return Results.Ok(new { status = "ready" });
+        return Results.Ok(new { status = "ready", databaseMs = ElapsedMs(started), checkedAt = DateTimeOffset.UtcNow });
     }
     catch (Exception ex) when (!Backend.Middleware.DatabaseRestingMiddleware.IsOverLimit(ex))
     {
         app.Logger.LogWarning(ex, "Readiness check failed");
-        return Results.Json(new { status = "not_ready" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        return Results.Json(new { status = "not_ready", databaseMs = ElapsedMs(started), checkedAt = DateTimeOffset.UtcNow }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 });
+
+static double ElapsedMs(long started) => Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1);
 
 // Create the clinic tables and the sample clinic (skipped when they already exist)
 try
