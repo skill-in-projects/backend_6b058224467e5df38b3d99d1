@@ -49,6 +49,25 @@ Errors always have the shape `{ code, message, fields? }`; the HTTP status for e
 
 `dotnet test Tests/Tests.csproj` covers the slot rules (buffers, lead time, horizon, split days, both clock changes), the patient and staff rules, the form validation and the link and staff key checks. The SQL in the stores is not covered by automated tests yet (see below).
 
+### Test plan: booking (POST /api/appointments)
+
+**Scope:** booking a visit through `POST /api/appointments`, from the request to the saved appointment. Not covered here: changing or cancelling a visit, and the staff screens.
+
+**Risks:**
+- Double booking: two patients get the same practitioner and start time.
+- Clock changes: a slot near a daylight-saving change is saved at the wrong time, or shown as free when it is taken.
+- Junk input: a missing or wrong field, or a made-up manage token, gets through or crashes the request.
+
+**Covered today:** the slot rules, the form validation and the token check, through unit tests (`dotnet test Tests/Tests.csproj`).
+
+**Not covered yet:** the booking request itself against the database, and the simultaneous booking case. These are the next steps of the test plan.
+
+**Exit criteria (booking is ready when all are true):**
+- A free slot returns 201 with a manage token; the same slot again returns 409 `slot_taken`.
+- Each missing or wrong field returns 400 `invalid` with the field named.
+- Twenty simultaneous requests for one slot leave exactly one appointment (automated test to be added).
+- Slots across both clock changes are saved and shown at the right local time.
+
 ### Not in v1
 
 In this order: a rate limit on `POST /api/appointments`, a confirmation email with the manage link, a patient lookup for the front desk, Hebrew (right to left). Also: integration tests for the busy-range query and the booking transaction against a real Postgres (Testcontainers), a length limit on the time-off reason, and an index on `appointments (starts_at)` once the staff day view slows down (about 7 ms at a year of history).
