@@ -33,7 +33,7 @@ builder.Services.AddCors(options =>
         policy.SetIsOriginAllowed(origin =>
         {
             if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-            return uri.Host is "localhost" or "127.0.0.1"
+            return uri.Host is "localhost" or "127.0.0.1" or "skill-in-projects.github.io"
                 || uri.Host.EndsWith(".railway.app", StringComparison.OrdinalIgnoreCase);
         })
         .AllowAnyMethod()
