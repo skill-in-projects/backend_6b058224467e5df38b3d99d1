@@ -92,6 +92,17 @@ public static class ClinicSchema
         );
         CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (run_after) WHERE status = 'queued';
 
+        -- Refused or suspicious requests (see SecurityAudit). Written best effort; read by staff only.
+        CREATE TABLE IF NOT EXISTS security_events (
+            id          bigserial PRIMARY KEY,
+            happened_at timestamptz NOT NULL DEFAULT now(),
+            kind        text NOT NULL,
+            ip          text,
+            path        text NOT NULL,
+            detail      text
+        );
+        CREATE INDEX IF NOT EXISTS security_events_by_time ON security_events (happened_at);
+
         -- One confirmation per job: the job id is the primary key, so a job that runs twice saves only one.
         CREATE TABLE IF NOT EXISTS booking_confirmations (
             job_id         bigint PRIMARY KEY REFERENCES jobs(id),

@@ -22,6 +22,7 @@ builder.Services.AddSingleton<Backend.Services.AvailabilityService>();
 builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
+builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
 // CORS: browsers may call the API only from the app's own pages: the local dev server and the platform's app addresses.
 // Any other website is refused by the browser.
@@ -57,6 +58,8 @@ builder.Services.AddRateLimiter(options =>
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
     options.OnRejected = async (context, token) =>
     {
+        var audit = context.HttpContext.RequestServices.GetRequiredService<Backend.Services.SecurityAudit>();
+        await audit.RecordAsync(Backend.Services.SecurityAudit.BookingRateLimited, context.HttpContext.Connection.RemoteIpAddress?.ToString(), context.HttpContext.Request.Path);
         await context.HttpContext.Response.WriteAsJsonAsync(new Backend.Models.ApiError("too_many_requests",
             "You have tried to book several times in a few minutes. Please wait 10 minutes and try again."), token);
     };

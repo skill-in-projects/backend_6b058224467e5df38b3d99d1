@@ -26,7 +26,12 @@ public sealed class StaffKeyAttribute : Attribute, IAuthorizationFilter
         }
         var given = context.HttpContext.Request.Headers[Header].ToString();
         if (!Matches(given, expected))
+        {
+            // Best effort and not waited for: the answer to the visitor does not depend on the audit row
+            var audit = context.HttpContext.RequestServices.GetRequiredService<Backend.Services.SecurityAudit>();
+            _ = audit.RecordAsync(Backend.Services.SecurityAudit.BadStaffKey, context.HttpContext.Connection.RemoteIpAddress?.ToString(), context.HttpContext.Request.Path);
             context.Result = new UnauthorizedObjectResult(new ApiError("bad_staff_key", "That staff key is not right."));
+        }
     }
 
     /// <summary>Constant-time, so the response time does not leak how much of the key was right.</summary>
