@@ -50,7 +50,7 @@ public class ConfirmationWorker : BackgroundService
         {
             await using var conn = await _db.OpenAsync(ct);
             await SaveConfirmationAsync(job.Id, conn, ct);
-            await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), last_error = NULL WHERE id = @id", conn))
+            await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), last_error = NULL, locked_at = NULL WHERE id = @id", conn))
             {
                 done.Parameters.AddWithValue("id", job.Id);
                 await done.ExecuteNonQueryAsync(ct);
@@ -88,21 +88,34 @@ public class ConfirmationWorker : BackgroundService
     /// <summary>
     /// Claims the oldest ready job. The inner SELECT locks one row; SKIP LOCKED makes other workers pass over it instead
     /// of waiting. The update also moves run_after forward (the lease), so the job is hidden from everyone else.
+    /// A job still marked as claimed whose lease has ended was cut off mid-run: it is taken back, its attempt counts,
+    /// and the error says why. A job cut off on its last attempt is failed first, so it never runs a sixth time.
     /// </summary>
     private async Task<ClaimedJob?> ClaimAsync(CancellationToken ct)
     {
         await using var conn = await _db.OpenAsync(ct);
+        await using (var giveUp = new NpgsqlCommand("""
+            UPDATE jobs SET status = 'failed', locked_at = NULL, last_error = 'Stopped while running on every try'
+            WHERE status = 'queued' AND run_after <= now() AND attempts >= @max
+            """, conn))
+        {
+            giveUp.Parameters.AddWithValue("max", MaxAttempts);
+            await giveUp.ExecuteNonQueryAsync(ct);
+        }
+
         await using var cmd = new NpgsqlCommand("""
-            UPDATE jobs SET attempts = attempts + 1, run_after = now() + @lease
+            UPDATE jobs SET attempts = attempts + 1, run_after = now() + @lease, locked_at = now(),
+                last_error = CASE WHEN locked_at IS NOT NULL THEN 'Stopped while running; taken back' ELSE last_error END
             WHERE id = (
                 SELECT id FROM jobs
-                WHERE status = 'queued' AND run_after <= now()
+                WHERE status = 'queued' AND run_after <= now() AND attempts < @max
                 ORDER BY run_after, id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED)
             RETURNING id, attempts
             """, conn);
         cmd.Parameters.AddWithValue("lease", Lease);
+        cmd.Parameters.AddWithValue("max", MaxAttempts);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         return new ClaimedJob(reader.GetInt64(0), reader.GetInt32(1));
@@ -119,6 +132,7 @@ public class ConfirmationWorker : BackgroundService
             UPDATE jobs
             SET status = CASE WHEN @attempts >= @max THEN 'failed' ELSE 'queued' END,
                 run_after = now() + @wait,
+                locked_at = NULL,
                 last_error = @error
             WHERE id = @id
             """, conn);

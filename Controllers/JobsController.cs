@@ -21,7 +21,11 @@ public class JobsController : ControllerBase
     {
         await using var conn = await _db.OpenAsync(ct);
         await using var cmd = new NpgsqlCommand("""
-            SELECT id, status, attempts, run_after, last_error, finished_at
+            SELECT id,
+                CASE WHEN status = 'queued' AND locked_at IS NOT NULL
+                     THEN CASE WHEN run_after > now() THEN 'running' ELSE 'stuck' END
+                     ELSE status END,
+                attempts, run_after, last_error, finished_at
             FROM jobs
             ORDER BY id DESC
             LIMIT 50
@@ -34,7 +38,7 @@ public class JobsController : ControllerBase
             jobs.Add(new
             {
                 id = reader.GetInt64(0),
-                status = reader.GetString(1),
+                state = reader.GetString(1),
                 attempts = reader.GetInt32(2),
                 nextTry = reader.GetDateTime(3),
                 lastError = reader.IsDBNull(4) ? null : reader.GetString(4),

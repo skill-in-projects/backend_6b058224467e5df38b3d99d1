@@ -91,6 +91,8 @@ public static class ClinicSchema
             finished_at    timestamptz
         );
         CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (run_after) WHERE status = 'queued';
+        -- Set when a worker claims the job, cleared when it finishes. Still set after the lease ends = the job was cut off.
+        ALTER TABLE jobs ADD COLUMN IF NOT EXISTS locked_at timestamptz;
 
         -- Refused or suspicious requests (see SecurityAudit). Written best effort; read by staff only.
         CREATE TABLE IF NOT EXISTS security_events (
