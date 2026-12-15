@@ -6,11 +6,11 @@ namespace Backend.Services;
 /// Runs the job queue in the background. Each booking writes one job (AppointmentStore.BookAsync). This worker claims one
 /// ready job at a time with FOR UPDATE SKIP LOCKED, so two workers never take the same job, and saves its confirmation
 /// with the job id as the key, so a job that runs again saves nothing new. A failed job waits and tries again; after
-/// three attempts it is marked failed and keeps its error.
+/// five attempts it is marked failed and keeps its error.
 /// </summary>
 public sealed class ConfirmationWorker : BackgroundService
 {
-    private const int MaxAttempts = 3;
+    private const int MaxAttempts = 5;
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(2); // a claimed job is hidden this long, so a crashed worker's job runs again
     private static readonly TimeSpan IdleWait = TimeSpan.FromSeconds(2);
 
@@ -101,7 +101,10 @@ public sealed class ConfirmationWorker : BackgroundService
         return new ClaimedJob(reader.GetInt64(0), reader.GetInt32(1));
     }
 
-    /// <summary>Waits longer after each failure (30 s, then 60 s). After the last attempt the job is marked failed.</summary>
+    /// <summary>
+    /// Waits twice as long after each failure (30 s, 1 min, 2 min, 4 min), about 7 minutes in all, so a short outage
+    /// passes. After the last attempt the job is marked failed and keeps its error for staff.
+    /// </summary>
     private async Task RecordFailureAsync(ClaimedJob job, Exception ex, CancellationToken ct)
     {
         await using var conn = await _db.OpenAsync(ct);
@@ -115,7 +118,7 @@ public sealed class ConfirmationWorker : BackgroundService
         cmd.Parameters.AddWithValue("id", job.Id);
         cmd.Parameters.AddWithValue("attempts", job.Attempts);
         cmd.Parameters.AddWithValue("max", MaxAttempts);
-        cmd.Parameters.AddWithValue("wait", TimeSpan.FromSeconds(30 * job.Attempts));
+        cmd.Parameters.AddWithValue("wait", TimeSpan.FromSeconds(30 * Math.Pow(2, job.Attempts - 1)));
         cmd.Parameters.AddWithValue("error", ex.Message);
         await cmd.ExecuteNonQueryAsync(ct);
     }
