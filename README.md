@@ -65,8 +65,13 @@ Errors always have the shape `{ code, message, fields? }`; the HTTP status for e
 **Exit criteria (booking is ready when all are true):**
 - A free slot returns 201 with a manage token; the same slot again returns 409 `slot_taken`.
 - Each missing or wrong field returns 400 `invalid` with the field named.
-- Twenty simultaneous requests for one slot leave exactly one appointment (automated test to be added).
-- Slots across both clock changes are saved and shown at the right local time.
+- Times are stored in UTC and saved at the right clinic time across both clock changes (rule 1).
+- Only 15-minute starts that are at least 2 hours ahead, at most 60 days ahead, and end by closing time are accepted (rule 2).
+- A slot inside a booked visit's time plus buffer, or inside time off, is refused with 409 `slot_taken` (rule 3).
+- Twenty simultaneous requests for one slot leave exactly one appointment; automated test to be added (rule 4).
+- The manage token is shown once, and only its hash is stored (rule 5).
+
+Rules 6 (staff key) and 7 (time-off clash) are out of scope for this endpoint and will get their own test plan.
 
 ### Not in v1
 
