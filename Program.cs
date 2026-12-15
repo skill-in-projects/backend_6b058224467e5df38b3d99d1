@@ -25,8 +25,13 @@ builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
-// CORS: browsers may call the API only from the app's own pages: the local dev server and the platform's app addresses.
-// Any other website is refused by the browser.
+// The settings for these come from the appsettings file (sections Booking and AllowedWebsites)
+var allowedHosts = builder.Configuration.GetSection("AllowedWebsites:Hosts").Get<string[]>() ?? [];
+var allowedHostSuffixes = builder.Configuration.GetSection("AllowedWebsites:HostSuffixes").Get<string[]>() ?? [];
+var bookingLimit = builder.Configuration.GetValue("Booking:RequestLimit", 5);
+var bookingWindowMinutes = builder.Configuration.GetValue("Booking:WindowMinutes", 10);
+
+// CORS: browsers may call the API only from the app's own pages (the listed websites). Any other website is refused by the browser.
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("OwnAppOnly", policy =>
@@ -34,15 +39,15 @@ builder.Services.AddCors(options =>
         policy.SetIsOriginAllowed(origin =>
         {
             if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-            return uri.Host is "localhost" or "127.0.0.1" or "skill-in-projects.github.io"
-                || uri.Host.EndsWith(".railway.app", StringComparison.OrdinalIgnoreCase);
+            return allowedHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase)
+                || allowedHostSuffixes.Any(suffix => uri.Host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
         })
         .AllowAnyMethod()
         .AllowAnyHeader();
     });
 });
 
-// Rate limit on booking: 5 requests per visitor per 10 minutes. The visitor's address comes from the forwarded header the
+// Rate limit on booking: a set number of requests per visitor per window (see the Booking section). The visitor's address comes from the forwarded header the
 // platform adds (see UseForwardedHeaders below), not from the platform's own server address.
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
@@ -56,13 +61,13 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddPolicy("booking", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = bookingLimit, Window = TimeSpan.FromMinutes(bookingWindowMinutes), QueueLimit = 0 }));
     options.OnRejected = async (context, token) =>
     {
         var audit = context.HttpContext.RequestServices.GetRequiredService<Backend.Services.SecurityAudit>();
         await audit.RecordAsync(Backend.Services.SecurityAudit.BookingRateLimited, context.HttpContext.Connection.RemoteIpAddress?.ToString(), context.HttpContext.Request.Path);
         await context.HttpContext.Response.WriteAsJsonAsync(new Backend.Models.ApiError("too_many_requests",
-            "You have tried to book several times in a few minutes. Please wait 10 minutes and try again."), token);
+            $"You have tried to book several times in a few minutes. Please wait {bookingWindowMinutes} minutes and try again."), token);
     };
 });
 
