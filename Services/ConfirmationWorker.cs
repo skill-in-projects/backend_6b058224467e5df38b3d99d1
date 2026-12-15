@@ -3,10 +3,10 @@ using Npgsql;
 namespace Backend.Services;
 
 /// <summary>
-/// Runs the job queue in the background. Each booking writes one job (AppointmentStore.BookAsync). This worker claims one
-/// ready job at a time with FOR UPDATE SKIP LOCKED, so two workers never take the same job, and saves its confirmation
-/// with the job id as the key, so a job that runs again saves nothing new. A failed job waits and tries again; after
-/// five attempts it is marked failed and keeps its error.
+/// Runs the job queue in the background. Each booking writes one confirmation job and each cancellation one cancellation-note
+/// job (AppointmentStore.SetStatusAsync). This worker claims one ready job at a time, of any kind, with FOR UPDATE SKIP
+/// LOCKED, so two workers never take the same job, and saves its result with the job id as the key, so a job that runs
+/// again saves nothing new. A failed job waits and tries again; after five attempts it is marked failed and keeps its error.
 /// </summary>
 public class ConfirmationWorker : BackgroundService
 {
@@ -49,8 +49,9 @@ public class ConfirmationWorker : BackgroundService
         try
         {
             await using var conn = await _db.OpenAsync(ct);
-            await SaveConfirmationAsync(job.Id, conn, ct);
-            await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), last_error = NULL, locked_at = NULL WHERE id = @id", conn))
+            await RunByKindAsync(job, conn, ct);
+            // last_error is kept: a job that was taken back and then finished still shows why it was taken back
+            await using (var done = new NpgsqlCommand("UPDATE jobs SET status = 'done', finished_at = now(), locked_at = NULL WHERE id = @id", conn))
             {
                 done.Parameters.AddWithValue("id", job.Id);
                 await done.ExecuteNonQueryAsync(ct);
@@ -62,6 +63,18 @@ public class ConfirmationWorker : BackgroundService
             await RecordFailureAsync(job, ex, ct);
         }
         return true;
+    }
+
+    /// <summary>One worker, three kinds: a booking is confirmed, a cancellation gets its note, and a test job does nothing.</summary>
+    private async Task RunByKindAsync(ClaimedJob job, NpgsqlConnection conn, CancellationToken ct)
+    {
+        switch (job.Kind)
+        {
+            case "confirm": await SaveConfirmationAsync(job.Id, conn, ct); break;
+            case "cancel_note": await SaveCancellationNoteAsync(job.Id, conn, ct); break;
+            case "test": break;
+            default: throw new InvalidOperationException($"Unknown job kind '{job.Kind}'");
+        }
     }
 
     /// <summary>The "send". Today it saves the confirmation row; the job id is the key, so a second save does nothing.</summary>
@@ -80,10 +93,26 @@ public class ConfirmationWorker : BackgroundService
         await save.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>The cancellation note. Same key rule as the confirmation: a second run saves nothing new.</summary>
+    private static async Task SaveCancellationNoteAsync(long jobId, NpgsqlConnection conn, CancellationToken ct)
+    {
+        await using var save = new NpgsqlCommand("""
+            INSERT INTO cancellation_notes (job_id, appointment_id, patient_email, message)
+            SELECT j.id, a.id, a.patient_email, 'Your ' || s.name || ' visit was cancelled.'
+            FROM jobs j
+            JOIN appointments a ON a.id = j.appointment_id
+            JOIN services s ON s.id = a.service_id
+            WHERE j.id = @job
+            ON CONFLICT (job_id) DO NOTHING
+            """, conn);
+        save.Parameters.AddWithValue("job", jobId);
+        await save.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>How long a job waits after a failure: 30 s, then 1 min, 2 min, 4 min.</summary>
     public static TimeSpan RetryDelay(int attempts) => TimeSpan.FromSeconds(30 * Math.Pow(2, attempts - 1));
 
-    internal sealed record ClaimedJob(long Id, int Attempts);
+    internal sealed record ClaimedJob(long Id, int Attempts, string Kind);
 
     /// <summary>
     /// Claims the oldest ready job. The inner SELECT locks one row; SKIP LOCKED makes other workers pass over it instead
@@ -112,13 +141,13 @@ public class ConfirmationWorker : BackgroundService
                 ORDER BY run_after, id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED)
-            RETURNING id, attempts
+            RETURNING id, attempts, kind
             """, conn);
         cmd.Parameters.AddWithValue("lease", Lease);
         cmd.Parameters.AddWithValue("max", MaxAttempts);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
-        return new ClaimedJob(reader.GetInt64(0), reader.GetInt32(1));
+        return new ClaimedJob(reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2));
     }
 
     /// <summary>

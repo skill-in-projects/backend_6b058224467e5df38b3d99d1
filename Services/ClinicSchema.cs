@@ -93,6 +93,9 @@ public static class ClinicSchema
         CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (run_after) WHERE status = 'queued';
         -- Set when a worker claims the job, cleared when it finishes. Still set after the lease ends = the job was cut off.
         ALTER TABLE jobs ADD COLUMN IF NOT EXISTS locked_at timestamptz;
+        -- What the job is for: 'confirm' (a booking), 'cancel_note' (a cancellation) or 'test' (the Jobs page test; no booking).
+        ALTER TABLE jobs ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'confirm';
+        ALTER TABLE jobs ALTER COLUMN appointment_id DROP NOT NULL;
 
         -- Refused or suspicious requests (see SecurityAudit). Written best effort; read by staff only.
         CREATE TABLE IF NOT EXISTS security_events (
@@ -107,6 +110,15 @@ public static class ClinicSchema
 
         -- One confirmation per job: the job id is the primary key, so a job that runs twice saves only one.
         CREATE TABLE IF NOT EXISTS booking_confirmations (
+            job_id         bigint PRIMARY KEY REFERENCES jobs(id),
+            appointment_id integer NOT NULL REFERENCES appointments(id),
+            patient_email  text NOT NULL,
+            message        text NOT NULL,
+            created_at     timestamptz NOT NULL DEFAULT now()
+        );
+
+        -- One cancellation note per job, same key rule as the confirmations above.
+        CREATE TABLE IF NOT EXISTS cancellation_notes (
             job_id         bigint PRIMARY KEY REFERENCES jobs(id),
             appointment_id integer NOT NULL REFERENCES appointments(id),
             patient_email  text NOT NULL,

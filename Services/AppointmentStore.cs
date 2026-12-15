@@ -126,10 +126,14 @@ public sealed class AppointmentStore
         return await ReadOneAsync(cmd, ct);
     }
 
-    /// <summary>Sets a status. Only a booked appointment changes, so two staff clicks cannot undo a cancellation.</summary>
+    /// <summary>
+    /// Sets a status. Only a booked appointment changes, so two staff clicks cannot undo a cancellation. A cancellation
+    /// (by the patient or the front desk) also writes its cancellation-note job in the same transaction.
+    /// </summary>
     public async Task<Appointment?> SetStatusAsync(int id, string fromStatus, string status, string? reason, CancellationToken ct)
     {
         await using var conn = await _db.OpenAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
         await using var cmd = new NpgsqlCommand($"""
             UPDATE appointments
             SET status = @status,
@@ -137,13 +141,21 @@ public sealed class AppointmentStore
                 cancel_reason = CASE WHEN @status = 'cancelled' THEN @reason ELSE cancel_reason END
             WHERE id = @id AND status = @from
             RETURNING {Columns}
-            """, conn);
+            """, conn, tx);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("from", fromStatus);
         cmd.Parameters.AddWithValue("status", status);
         cmd.Parameters.AddWithValue("now", _time.GetUtcNow().UtcDateTime);
         cmd.Parameters.Add(new NpgsqlParameter<string?>("reason", reason));
-        return await ReadOneAsync(cmd, ct);
+        var updated = await ReadOneAsync(cmd, ct);
+        if (updated is not null && status == AppointmentStatus.Cancelled)
+        {
+            await using var job = new NpgsqlCommand("INSERT INTO jobs (appointment_id, kind) VALUES (@id, 'cancel_note')", conn, tx);
+            job.Parameters.AddWithValue("id", updated.Id);
+            await job.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return updated;
     }
 
     /// <summary>Every appointment (any status) starting inside the range, for the staff day view.</summary>
