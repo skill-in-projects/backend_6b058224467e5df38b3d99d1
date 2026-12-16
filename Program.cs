@@ -23,6 +23,7 @@ builder.Services.AddSingleton<Backend.Services.AvailabilityService>();
 builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddSingleton<Backend.Services.NearbyPharmacies>();
+builder.Services.AddSingleton<Backend.Services.PracticeBookingQuestions>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
@@ -216,6 +217,16 @@ try
 catch (Exception pharmacyEx)
 {
     app.Logger.LogError(pharmacyEx, "Could not set up the pharmacy list: {Message}", pharmacyEx.Message);
+}
+
+// The practice visit table for the Ask about bookings box (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.PracticeBookingQuestions>().EnsureSchemaAsync();
+}
+catch (Exception practiceEx)
+{
+    app.Logger.LogError(practiceEx, "Could not set up the practice visits: {Message}", practiceEx.Message);
 }
 
 try
