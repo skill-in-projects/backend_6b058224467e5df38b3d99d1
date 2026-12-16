@@ -14,8 +14,8 @@ public static class VisitImportCheck
 {
     private static readonly string[] Columns = ["patient", "phone", "date", "time", "service"];
 
-    /// <summary>Rows are split on commas, so a comma inside a name is not supported yet.</summary>
-    public static IReadOnlyList<ImportRowResult> Check(string csv, IReadOnlySet<string> serviceNames)
+    /// <summary>Rows are split on commas, so a comma inside a name is not supported yet. Times are read on the clinic's clock.</summary>
+    public static IReadOnlyList<ImportRowResult> Check(string csv, IReadOnlySet<string> serviceNames, TimeZoneInfo zone)
     {
         // Keep the file's own row numbers (the first line is row 1), so blank lines do not shift them.
         var lines = csv.Split('\n')
@@ -30,11 +30,11 @@ public static class VisitImportCheck
             throw new FormatException($"The first line needs these column names: {string.Join(", ", Columns)}. Missing: {string.Join(", ", missing)}.");
 
         return lines.Skip(1)
-            .Select(line => CheckRow(line.Row, line.Text.Split(',').Select(c => c.Trim()).ToArray(), header, serviceNames))
+            .Select(line => CheckRow(line.Row, line.Text.Split(',').Select(c => c.Trim()).ToArray(), header, serviceNames, zone))
             .ToList();
     }
 
-    private static ImportRowResult CheckRow(int row, string[] cells, List<string> header, IReadOnlySet<string> serviceNames)
+    private static ImportRowResult CheckRow(int row, string[] cells, List<string> header, IReadOnlySet<string> serviceNames, TimeZoneInfo zone)
     {
         if (cells.Length != header.Count)
             return new ImportRowResult(row, "", "", "", "", "Refused", $"Expected {header.Count} fields, found {cells.Length}.");
@@ -44,19 +44,23 @@ public static class VisitImportCheck
         var date = Cell(cells, header, "date");
         var time = Cell(cells, header, "time");
         var service = Cell(cells, header, "service");
-        var reason = Reason(patient, phone, date, time, service, serviceNames);
+        var reason = Reason(patient, phone, date, time, service, serviceNames, zone);
         return new ImportRowResult(row, patient, date, time, service, reason is null ? "Ready" : "Refused", reason ?? "");
     }
 
-    private static string? Reason(string patient, string phone, string date, string time, string service, IReadOnlySet<string> serviceNames)
+    private static string? Reason(string patient, string phone, string date, string time, string service, IReadOnlySet<string> serviceNames, TimeZoneInfo zone)
     {
         if (patient.Length == 0) return "Patient name is missing.";
         var digits = phone.Count(char.IsDigit);
         if (digits < 7 || digits > 15) return "Phone number does not look right.";
-        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
             return "Date is not a real date, for example 2026-12-16.";
-        if (!TimeOnly.TryParseExact(time, "H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+        if (!TimeOnly.TryParseExact(time, "H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var clock))
             return "Time is not a real clock time, for example 10:00.";
+        // On the clock-change days a time can be missing or happen twice. Such a visit is refused, not guessed.
+        var local = day.ToDateTime(clock);
+        if (zone.IsInvalidTime(local)) return "This time does not exist that day, because the clocks move forward. Check it with the old system.";
+        if (zone.IsAmbiguousTime(local)) return "This time happens twice that day, because the clocks move back. Check it with the old system.";
         if (!serviceNames.Contains(service)) return "Service is not one the clinic offers.";
         return null;
     }
