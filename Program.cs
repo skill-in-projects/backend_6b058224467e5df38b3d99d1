@@ -22,6 +22,7 @@ builder.Services.AddSingleton<Backend.Services.AppointmentStore>();
 builder.Services.AddSingleton<Backend.Services.AvailabilityService>();
 builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
+builder.Services.AddSingleton<Backend.Services.NearbyPharmacies>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
@@ -205,6 +206,16 @@ try
 catch (Exception searchEx)
 {
     app.Logger.LogError(searchEx, "Could not set up the treatment search: {Message}", searchEx.Message);
+}
+
+// The pharmacy list table (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.NearbyPharmacies>().EnsureSchemaAsync();
+}
+catch (Exception pharmacyEx)
+{
+    app.Logger.LogError(pharmacyEx, "Could not set up the pharmacy list: {Message}", pharmacyEx.Message);
 }
 
 try

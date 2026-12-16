@@ -21,5 +21,11 @@ public sealed class ClinicOptions
     /// <summary>Patients can cancel or move an appointment until this many hours before it starts.</summary>
     public int CancellationNoticeHours { get; set; } = 24;
 
+    /// <summary>Where the clinic is: pharmacy distances and the pharmacy search start here. The values are a SAMPLE point in
+    /// central Tel Aviv until the clinic's real location is set.</summary>
+    public double Latitude { get; set; } = 32.0853;
+
+    public double Longitude { get; set; } = 34.7818;
+
     public TimeZoneInfo TimeZone() => TimeZoneInfo.FindSystemTimeZoneById(TimeZoneId);
 }
