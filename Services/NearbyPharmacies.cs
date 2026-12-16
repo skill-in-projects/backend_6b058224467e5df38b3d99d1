@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Backend.Domain;
 using Npgsql;
@@ -8,14 +9,17 @@ namespace Backend.Services;
 /// The pharmacies near the clinic, saved in the database. Pressing "Update the list" asks Google Places once and replaces the
 /// saved list in one transaction: pharmacies Google still shows are added or refreshed, and those it no longer shows (or that
 /// have permanently closed) are removed. When Google is paused or fails, the saved list is kept and shown.
+/// The clinic's position is looked up once from its address and kept in the database; it is looked up again only when the address changes.
 /// </summary>
 public sealed class NearbyPharmacies
 {
     private const string SearchPath = "/v1/places:searchText";
+    private const string GeocodePath = "/maps/api/geocode/json";
     private const string FieldMask = "places.id,places.displayName,places.formattedAddress,places.location,places.businessStatus";
     private const string PausedMessage = "Pharmacy search is paused for now. The list shown is the last one saved.";
     private const string UnavailableMessage = "Pharmacy search is unavailable right now. The list shown is the last one saved. Try again later.";
     private const string NoneFoundMessage = "No pharmacies were found near the clinic. The list shown is the last one saved.";
+    private const string AddressNotFoundMessage = "The clinic's address could not be found on the map right now. The list shown is the last one saved.";
     private const int SearchRadiusMeters = 2000;
     private const int MaxResults = 20;
 
@@ -30,7 +34,7 @@ public sealed class NearbyPharmacies
         _time = time;
     }
 
-    /// <summary>One row per pharmacy, keyed by Google's place id, so a pharmacy can appear only once.</summary>
+    /// <summary>One row per pharmacy, keyed by Google's place id, so a pharmacy can appear only once. The clinic's position has one row.</summary>
     public async Task EnsureSchemaAsync(CancellationToken ct = default)
     {
         await using var conn = await _db.OpenAsync(ct);
@@ -42,12 +46,18 @@ public sealed class NearbyPharmacies
                 latitude    double precision NOT NULL,
                 longitude   double precision NOT NULL,
                 fetched_at  timestamptz NOT NULL
-            )
+            );
+            CREATE TABLE IF NOT EXISTS clinic_location (
+                id          integer PRIMARY KEY CHECK (id = 1),
+                address     text NOT NULL,
+                latitude    double precision NOT NULL,
+                longitude   double precision NOT NULL
+            );
             """, conn);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The saved list, nearest first. Reads the database only.</summary>
+    /// <summary>The saved list, nearest first. Reads the database only. Distances stay empty until the first update.</summary>
     public Task<NearbyPharmaciesResult> ListAsync(CancellationToken ct) => ReadAsync(null, ct);
 
     /// <summary>Asks Google once and saves the result. If Google cannot answer, or finds nothing, the saved list is left as it is.</summary>
@@ -58,7 +68,8 @@ public sealed class NearbyPharmacies
         List<GooglePlace> places;
         try
         {
-            places = await SearchGoogleAsync(ct);
+            var clinic = await ClinicLocationAsync(ct);
+            places = await SearchGoogleAsync(clinic, ct);
         }
         catch (SearchFailedException ex)
         {
@@ -73,6 +84,8 @@ public sealed class NearbyPharmacies
 
     private async Task<NearbyPharmaciesResult> ReadAsync(string? message, CancellationToken ct)
     {
+        var clinic = await SavedClinicLocationAsync(ct);
+
         await using var conn = await _db.OpenAsync(ct);
         await using var cmd = new NpgsqlCommand("SELECT name, address, latitude, longitude, fetched_at FROM nearby_pharmacies", conn);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -83,11 +96,11 @@ public sealed class NearbyPharmacies
         {
             var fetchedAt = reader.GetFieldValue<DateTimeOffset>(4);
             if (updatedAt is null || fetchedAt > updatedAt) updatedAt = fetchedAt;
-            var distance = DistanceMeters(_clinic.Latitude, _clinic.Longitude, reader.GetDouble(2), reader.GetDouble(3));
+            int? distance = clinic is null ? null : DistanceMeters(clinic.Latitude, clinic.Longitude, reader.GetDouble(2), reader.GetDouble(3));
             pharmacies.Add(new NearbyPharmacy(reader.GetString(0), reader.GetString(1), distance));
         }
 
-        return new NearbyPharmaciesResult(updatedAt, pharmacies.OrderBy(p => p.DistanceMeters).ToList(), message);
+        return new NearbyPharmaciesResult(updatedAt, pharmacies.OrderBy(p => p.DistanceMeters ?? int.MaxValue).ThenBy(p => p.Name).ToList(), message);
     }
 
     private async Task SaveAsync(IReadOnlyList<GooglePlace> places, CancellationToken ct)
@@ -125,7 +138,66 @@ public sealed class NearbyPharmacies
         await tx.CommitAsync(ct);
     }
 
-    private async Task<List<GooglePlace>> SearchGoogleAsync(CancellationToken ct)
+    /// <summary>The clinic's position from the database when the address has not changed; otherwise it is looked up once and saved.</summary>
+    private async Task<ClinicLocation> ClinicLocationAsync(CancellationToken ct)
+    {
+        var saved = await SavedClinicLocationAsync(ct);
+        if (saved is not null && saved.Address == _clinic.Address) return saved;
+
+        var found = await GeocodeAsync(_clinic.Address, ct);
+
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO clinic_location (id, address, latitude, longitude) VALUES (1, @address, @latitude, @longitude)
+            ON CONFLICT (id) DO UPDATE SET address = EXCLUDED.address, latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude
+            """, conn);
+        cmd.Parameters.AddWithValue("address", found.Address);
+        cmd.Parameters.AddWithValue("latitude", found.Latitude);
+        cmd.Parameters.AddWithValue("longitude", found.Longitude);
+        await cmd.ExecuteNonQueryAsync(ct);
+
+        return found;
+    }
+
+    private async Task<ClinicLocation?> SavedClinicLocationAsync(CancellationToken ct)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("SELECT address, latitude, longitude FROM clinic_location WHERE id = 1", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        return new ClinicLocation(reader.GetString(0), reader.GetDouble(1), reader.GetDouble(2));
+    }
+
+    private static async Task<ClinicLocation> GeocodeAsync(string address, CancellationToken ct)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            response = await GoogleGateway.GetAsync("maps", $"{GeocodePath}?address={Uri.EscapeDataString(address)}");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            throw new SearchFailedException(AddressNotFoundMessage);
+        }
+
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode) throw new SearchFailedException(MessageFor(response.StatusCode, text, AddressNotFoundMessage));
+            try
+            {
+                using var doc = JsonDocument.Parse(text);
+                var location = doc.RootElement.GetProperty("results")[0].GetProperty("geometry").GetProperty("location");
+                return new ClinicLocation(address, location.GetProperty("lat").GetDouble(), location.GetProperty("lng").GetDouble());
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or IndexOutOfRangeException)
+            {
+                throw new SearchFailedException(AddressNotFoundMessage);
+            }
+        }
+    }
+
+    private static async Task<List<GooglePlace>> SearchGoogleAsync(ClinicLocation clinic, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new
         {
@@ -134,7 +206,7 @@ public sealed class NearbyPharmacies
             maxResultCount = MaxResults,
             locationBias = new
             {
-                circle = new { center = new { latitude = _clinic.Latitude, longitude = _clinic.Longitude }, radius = SearchRadiusMeters },
+                circle = new { center = new { latitude = clinic.Latitude, longitude = clinic.Longitude }, radius = SearchRadiusMeters },
             },
         });
 
@@ -151,7 +223,7 @@ public sealed class NearbyPharmacies
         using (response)
         {
             var text = await response.Content.ReadAsStringAsync(ct);
-            if (!response.IsSuccessStatusCode) throw new SearchFailedException(MessageFor(response.StatusCode, text));
+            if (!response.IsSuccessStatusCode) throw new SearchFailedException(MessageFor(response.StatusCode, text, UnavailableMessage));
             try
             {
                 return ReadPlaces(text);
@@ -193,19 +265,19 @@ public sealed class NearbyPharmacies
             : null;
 
     /// <summary>The platform's own refusal (out of credits, a daily limit) has a top-level "code" field; without it the 402 / 429 came from Google.</summary>
-    private static string MessageFor(System.Net.HttpStatusCode status, string text)
+    private static string MessageFor(HttpStatusCode status, string text, string fallback)
     {
-        if (status is not (System.Net.HttpStatusCode.PaymentRequired or System.Net.HttpStatusCode.TooManyRequests)) return UnavailableMessage;
+        if (status is not (HttpStatusCode.PaymentRequired or HttpStatusCode.TooManyRequests)) return fallback;
         try
         {
             using var doc = JsonDocument.Parse(text);
             var platformRefusal = doc.RootElement.ValueKind == JsonValueKind.Object
                 && doc.RootElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String;
-            return platformRefusal ? PausedMessage : UnavailableMessage;
+            return platformRefusal ? PausedMessage : fallback;
         }
         catch (JsonException)
         {
-            return UnavailableMessage;
+            return fallback;
         }
     }
 
@@ -222,10 +294,13 @@ public sealed class NearbyPharmacies
 
     private sealed record GooglePlace(string Id, string Name, string Address, double Latitude, double Longitude);
 
+    private sealed record ClinicLocation(string Address, double Latitude, double Longitude);
+
     private sealed class SearchFailedException(string message) : Exception(message);
 }
 
-public sealed record NearbyPharmacy(string Name, string Address, int DistanceMeters);
+/// <summary>A saved pharmacy. DistanceMeters is null until the clinic's position is known.</summary>
+public sealed record NearbyPharmacy(string Name, string Address, int? DistanceMeters);
 
 /// <summary>The saved list (nearest first), when it was last refreshed, and a note when the last refresh did not work.</summary>
 public sealed record NearbyPharmaciesResult(DateTimeOffset? UpdatedAt, IReadOnlyList<NearbyPharmacy> Pharmacies, string? Message);
