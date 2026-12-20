@@ -25,6 +25,7 @@ builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddSingleton<Backend.Services.NearbyPharmacies>();
 builder.Services.AddSingleton<Backend.Services.PracticeBookingQuestions>();
 builder.Services.AddSingleton<Backend.Services.HelpPages>();
+builder.Services.AddSingleton<Backend.Services.SupplierStock>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
@@ -238,6 +239,16 @@ try
 catch (Exception helpEx)
 {
     app.Logger.LogError(helpEx, "Could not set up the help pages: {Message}", helpEx.Message);
+}
+
+// The supplier stock tables for the import practice (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.SupplierStock>().EnsureSchemaAsync();
+}
+catch (Exception stockEx)
+{
+    app.Logger.LogError(stockEx, "Could not set up the supplier stock: {Message}", stockEx.Message);
 }
 
 try
