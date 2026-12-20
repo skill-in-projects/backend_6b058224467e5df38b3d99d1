@@ -24,6 +24,7 @@ builder.Services.AddSingleton<Backend.Services.AppointmentView>();
 builder.Services.AddSingleton<Backend.Services.TreatmentSearch>();
 builder.Services.AddSingleton<Backend.Services.NearbyPharmacies>();
 builder.Services.AddSingleton<Backend.Services.PracticeBookingQuestions>();
+builder.Services.AddSingleton<Backend.Services.HelpPages>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
@@ -227,6 +228,16 @@ try
 catch (Exception practiceEx)
 {
     app.Logger.LogError(practiceEx, "Could not set up the practice visits: {Message}", practiceEx.Message);
+}
+
+// The help page tables for the chunking practice (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.HelpPages>().EnsureSchemaAsync();
+}
+catch (Exception helpEx)
+{
+    app.Logger.LogError(helpEx, "Could not set up the help pages: {Message}", helpEx.Message);
 }
 
 try
