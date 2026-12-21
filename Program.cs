@@ -28,6 +28,7 @@ builder.Services.AddSingleton<Backend.Services.HelpPages>();
 builder.Services.AddSingleton<Backend.Services.SupplierStock>();
 builder.Services.AddSingleton<Backend.Services.ServiceMap>();
 builder.Services.AddSingleton<Backend.Services.OrderQueue>();
+builder.Services.AddSingleton<Backend.Services.ShopStock>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddHostedService<Backend.Services.OrderQueueWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
@@ -262,6 +263,16 @@ try
 catch (Exception mapEx)
 {
     app.Logger.LogError(mapEx, "Could not set up the service map: {Message}", mapEx.Message);
+}
+
+// The stock upload tables for the data pipeline practice (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.ShopStock>().EnsureSchemaAsync();
+}
+catch (Exception shopStockEx)
+{
+    app.Logger.LogError(shopStockEx, "Could not set up the shop stock: {Message}", shopStockEx.Message);
 }
 
 // The order checkout and queue tables for the message queue practice (its own try, so a problem here cannot stop bookings)
