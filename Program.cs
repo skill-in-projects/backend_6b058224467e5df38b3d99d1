@@ -26,6 +26,7 @@ builder.Services.AddSingleton<Backend.Services.NearbyPharmacies>();
 builder.Services.AddSingleton<Backend.Services.PracticeBookingQuestions>();
 builder.Services.AddSingleton<Backend.Services.HelpPages>();
 builder.Services.AddSingleton<Backend.Services.SupplierStock>();
+builder.Services.AddSingleton<Backend.Services.ServiceMap>();
 builder.Services.AddHostedService<Backend.Services.ConfirmationWorker>();
 builder.Services.AddSingleton<Backend.Services.SecurityAudit>();
 
@@ -249,6 +250,16 @@ try
 catch (Exception stockEx)
 {
     app.Logger.LogError(stockEx, "Could not set up the supplier stock: {Message}", stockEx.Message);
+}
+
+// The service map tables for the microservices practice (its own try, so a problem here cannot stop bookings)
+try
+{
+    await app.Services.GetRequiredService<Backend.Services.ServiceMap>().EnsureSchemaAsync();
+}
+catch (Exception mapEx)
+{
+    app.Logger.LogError(mapEx, "Could not set up the service map: {Message}", mapEx.Message);
 }
 
 try
